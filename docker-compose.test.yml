@@ -1,0 +1,88 @@
+services:
+  # PostgreSQL Database
+  postgres:
+    extends:
+      file: docker-compose.yml
+      service: postgres
+
+  # Redis
+  redis:
+    extends:
+      file: docker-compose.yml
+      service: redis
+
+  # Main Application (runs the actual NestJS app)
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner # Use the 'runner' stage for the actual app
+    restart: unless-stopped # Keep it running
+    environment:
+      # Keep environment variables needed for the running app
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres123}@postgres:5432/${POSTGRES_DB:-bookings_db}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-redis123}
+      PORT: ${APP_PORT:-3000}
+      NODE_ENV: test # Or production, depending on how you want to test
+      JWT_SECRET: ${JWT_SECRET:-c2NvcmVwbGVhc2VtZWFuaGlnaGVybG92ZWx5dGhlcmVmb3JlbG9nbGFzdGJpZ2dlc3Q=}
+      JWT_EXPIRY: ${JWT_EXPIRY:-24h}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      - '${APP_PORT:-3000}:${APP_PORT:-3000}' # Expose port for the test runner to hit
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrator:
+        condition: service_completed_successfully
+    networks:
+      - bookings-network
+    # Healthcheck is now in Dockerfile, so remove it from here if it's still present
+    # healthcheck:
+    #   test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:${PORT}/health/live"]
+    #   interval: 30s
+    #   timeout: 10s
+    #   retries: 3
+    #   start_period: 40s
+
+  # E2E Test Runner (runs the tests)
+  e2e-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: tester # Use the 'tester' stage for the test runner
+    environment:
+      # Environment variables needed by the tests
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres123}@postgres:5432/${POSTGRES_DB:-bookings_db}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-redis123}
+      APP_HOST: app # The hostname of the app service
+      APP_PORT: ${APP_PORT:-3000}
+      NODE_ENV: test
+    depends_on:
+      app:
+        condition: service_healthy # Wait for the app to be healthy before running tests
+    networks:
+      - bookings-network
+    command: ['yarn', 'test:e2e'] # Command to run the tests
+    restart: 'no' # Test runner should run once and exit
+
+  # Database Migration and Seeding Service (runs once)
+  migrator:
+    extends:
+      file: docker-compose.yml
+      service: migrator
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+
+networks:
+  bookings-network:
+    driver: bridge
